@@ -42,6 +42,93 @@ tesla_ble_vehicle:
 globals:
   - {id: mac_car1, type: uint64_t, restore_value: true, initial_value: "0"}
   - {id: mac_car2, type: uint64_t, restore_value: true, initial_value: "0"}
+  # Bluetooth link bookkeeping for the diagnostics below (reset on boot).
+  - {id: ble_connects, type: int, initial_value: "0"}
+  - {id: ble_disconnects, type: int, initial_value: "0"}
+  - {id: ble_up, type: bool, initial_value: "false"}
+  - {id: ble_changed_ms, type: uint32_t, initial_value: "0"}
+
+# --- Diagnostics (Dec 2026) -------------------------------------------------------------------------------
+# The bridge has twice lost Bluetooth for days while staying on Wi-Fi, and it has crashed with a failed assert
+# (Abort, Dec 16). scripts/bridge-logs.py keeps this log on the Mac (data/bridge-logs/); the sensors below show
+# whether memory runs down before a failure. The package logs at INFO; DEBUG for the Bluetooth and Tesla parts,
+# with the per-entity "Sending state" chatter kept at INFO.
+logger:
+  level: DEBUG
+  logs:
+    sensor: INFO
+    text_sensor: INFO
+    binary_sensor: INFO
+    number: INFO
+    switch: INFO
+    select: INFO
+    cover: INFO
+    button: INFO
+    esp32_ble_tracker: INFO
+    web_server: INFO
+    web_server_idf: INFO
+    api: INFO
+    api.service: INFO
+    api.connection: INFO
+    scheduler: INFO
+    component: INFO
+
+debug:
+  update_interval: 60s
+
+sensor:
+  - platform: debug
+    free:
+      name: "Heap Free"
+    block:
+      name: "Heap Max Block"
+    loop_time:
+      name: "Loop Time"
+  - platform: template
+    name: "BLE Connects"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: 'return id(ble_connects);'
+  - platform: template
+    name: "BLE Down Minutes"
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    unit_of_measurement: min
+    update_interval: 60s
+    lambda: 'return id(ble_up) ? 0.0f : (millis() - id(ble_changed_ms)) / 60000.0f;'
+
+ble_client:
+  - id: !extend ble_tesla_id
+    on_connect:
+      then:
+        - lambda: |-
+            id(ble_connects)++; id(ble_up) = true; id(ble_changed_ms) = millis();
+            ESP_LOGI("bridge", "BLE connected (#%d), heap free %u, max block %u", id(ble_connects),
+                     (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    on_disconnect:
+      then:
+        - lambda: |-
+            id(ble_disconnects)++; id(ble_up) = false; id(ble_changed_ms) = millis();
+            ESP_LOGI("bridge", "BLE disconnected (#%d), heap free %u, max block %u", id(ble_disconnects),
+                     (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+
+interval:
+  # A health line every 10 min, so the log shows the trend before a failure.
+  - interval: 10min
+    then:
+      - lambda: |-
+          const uint32_t down = id(ble_up) ? 0 : (millis() - id(ble_changed_ms)) / 60000;
+          ESP_LOGI("bridge", "health: up %u min, heap free %u, max block %u, min ever %u, ble %s %u min, connects %d, disconnects %d, car %s",
+                   (unsigned) (millis() / 60000), (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                   (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                   id(ble_up) ? "up" : "down", (unsigned) down, id(ble_connects), id(ble_disconnects), id(active_car).current_option().c_str());
+          // Backup to the Mac's watchdog (src/bridgeWatch.js), for when the Mac is off: no Bluetooth link for 8 h
+          // means reboot. Harmless while the cars are away: a reboot takes ~10 s.
+          if (!id(ble_up) && down >= 8 * 60) {
+            ESP_LOGW("bridge", "no BLE link for %u min: rebooting (backup watchdog)", (unsigned) down);
+            App.safe_reboot();
+          }
 
 # Every advertisement: a Tesla's name is derived from its VIN, so the first time a configured car is heard
 # its MAC is stored and, if it is the active car, used right away.
@@ -72,6 +159,9 @@ text_sensor:
     entity_category: diagnostic
     lambda: 'return id(mac_car2) ? discover::mac_str(id(mac_car2)) : std::string("searching");'
     update_interval: 5s
+  - platform: debug
+    reset_reason:
+      name: "Reset Reason"
 
 # Two cars, one bridge: "Active Car" swaps the VIN and Bluetooth address and reconnects. The same key
 # is paired with each car (select the car, then Pair BLE Key in it). Solar Surplus EV switches cars on

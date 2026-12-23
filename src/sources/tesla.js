@@ -162,6 +162,15 @@ export class TeslaSource extends EventEmitter {
     };
   }
 
+  // One REST read of an entity, e.g. 'sensor/Uptime' -> { state, value }. Never /events: see the class comment.
+  async get(entity) {
+    const res = await fetch(`http://${config.tesla.host}/${entity.split('/').map(encodeURIComponent).join('/')}`,
+      { headers: this.headers(), signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) throw new Error(`tesla-ble ${entity} ${res.status}`);
+    return res.json();
+  }
+  restart() { return this.post('button/Restart/press'); }
+
   // Commands (ESPHome web_server REST). Throw on failure so the controller can log it.
   async post(path) {
     const res = await fetch(`http://${config.tesla.host}/${path}`, { method: 'POST', headers: this.headers(), signal: AbortSignal.timeout(15_000) });

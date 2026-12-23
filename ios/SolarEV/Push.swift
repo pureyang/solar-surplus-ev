@@ -74,6 +74,16 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         OrientationLock.mask
     }
 
+    /// A tap on a notification: open the charging screen for the car it names (or the car the bridge is on).
+    /// The server puts { kind, car } next to "aps" (src/apns.js).
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        let car = response.notification.request.content.userInfo["car"] as? String
+        Task { @MainActor in
+            NotificationRoute.shared.pending = ChargingRoute(car: car)
+            completionHandler()
+        }
+    }
+
     /// Show the banner even with the app open.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])

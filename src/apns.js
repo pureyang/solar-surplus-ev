@@ -95,10 +95,11 @@ const SETUP_HINTS = {
 };
 
 // Never throws. Returns { sent, error }, where sent counts the phones Apple accepted.
-export async function pushToDevices({ title, body, collapseId }) {
+// data: extra top-level keys for the app, e.g. { kind: 'EV_STARTED', car: 'Car 1' }; a tap opens the charging screen.
+export async function pushToDevices({ title, body, collapseId, data = {} }) {
   if (!apnsConfigured()) return { sent: 0, error: 'APNs key is not set up on the server' };
   if (!devices.length) return { sent: 0, error: 'No iPhone has registered yet' };
-  const payload = { aps: { alert: { title, body }, sound: 'default' } };
+  const payload = { ...data, aps: { alert: { title, body }, sound: 'default' } };
   const headers = {
     'apns-topic': c.topic,
     'apns-push-type': 'alert',

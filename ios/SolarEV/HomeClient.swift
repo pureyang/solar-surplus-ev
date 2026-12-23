@@ -94,6 +94,22 @@ struct HomeClient: Sendable {
         return nil
     }
 
+    /// One car's charging screen. Tries the addresses in order (the one that last worked comes first).
+    func fetchCharging(bases: [URL], key: String, car: String?) async -> ChargingData? {
+        for base in bases {
+            var components = URLComponents(url: base.appending(path: "api/mobile/charging"), resolvingAgainstBaseURL: false)
+            if let car { components?.queryItems = [URLQueryItem(name: "car", value: car)] }
+            guard let url = components?.url else { continue }
+            var request = URLRequest(url: url)
+            request.setValue(key, forHTTPHeaderField: "X-App-Key")
+            guard let (data, response) = try? await session.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let decoded = try? JSONDecoder().decode(ChargingData.self, from: data) else { continue }
+            return decoded
+        }
+        return nil
+    }
+
     private func post(base: URL, key: String, path: String, body: [String: String]) async -> (Int, Data)? {
         var request = URLRequest(url: base.appending(path: path))
         request.httpMethod = "POST"

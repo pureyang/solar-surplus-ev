@@ -70,7 +70,7 @@ export class ChargeWatch {
     }
     const collapseId = `ev-started-${key.replace(/\W/g, '')}-${now}`;
     // Not awaited: retries can take a while and the state above already stops a second push.
-    this.notify({ kind: 'EV_STARTED', title, body, amps, priority: 3, tags: ['red_car', 'electric_plug'], collapseId })
+    this.notify({ kind: 'EV_STARTED', title, body, amps, priority: 3, tags: ['red_car', 'electric_plug'], collapseId, car: key })
       .catch((e) => log.warn('charge', e.message));
   }
 

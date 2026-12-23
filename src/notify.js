@@ -1,5 +1,6 @@
-// Optional push notifications via ntfy (https://ntfy.sh), on with NOTIFY=1. Install the ntfy app and subscribe to the topic.
-// Once the iPhone app has registered, charging starts go to it instead, with ntfy as the fallback.
+// Phone notifications. Once the iPhone app has registered, every message goes to it (src/apns.js), and ntfy
+// (https://ntfy.sh, on with NOTIFY=1) is only the fallback when Apple doesn't take it. Without the app, ntfy only.
+// Each app push carries { kind, car }, so a tap opens that car's charging screen.
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -9,15 +10,14 @@ import { log } from './log.js';
 import { deviceCount, pushToDevices } from './apns.js';
 
 const topicFile = path.join(config.dataDir, 'ntfy.json');
-const IPHONE_KINDS = new Set(['EV_STARTED']);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Keeps the same delivery id across retries, so a retry can't show twice on the phone. Returns the last error, or null if a phone got it.
-async function sendToIphone({ title, body, collapseId }) {
+async function sendToIphone({ title, body, collapseId, data }) {
   let error = null;
   for (let attempt = 0; attempt < 3 && deviceCount(); attempt++) {
     if (attempt) await wait(attempt * 5000);
-    const r = await pushToDevices({ title, body, collapseId });
+    const r = await pushToDevices({ title, body, collapseId, data });
     if (r.sent) return null;
     error = r.error;
   }
@@ -37,11 +37,12 @@ export function ntfyUrl() {
   return `${config.ev.ntfyServer.replace(/\/$/, '')}/${ntfyTopic()}`;
 }
 
-export async function notify({ kind, title, body, amps, priority = 3, tags = [], collapseId }) {
+// car: the car key ('Car 1') the message is about, if any; the app opens that car's charging screen on a tap.
+export async function notify({ kind, title, body, amps, priority = 3, tags = [], collapseId, car = null }) {
   const ts = Math.floor(Date.now() / 1000);
   let iphoneError = null;
-  if (IPHONE_KINDS.has(kind) && deviceCount()) {
-    iphoneError = await sendToIphone({ title, body, collapseId });
+  if (deviceCount()) {
+    iphoneError = await sendToIphone({ title, body, collapseId, data: { kind, ...(car ? { car } : {}) } });
     if (!iphoneError) {
       writeNotification({ ts, kind, title, body, amps, sent: true, error: null });
       log.info('notify', `${kind}: ${title} (iPhone)`);

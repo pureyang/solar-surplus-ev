@@ -166,9 +166,25 @@ Only a real link counts, meaning the bridge reports a Bluetooth signal for the c
 switch stays on with no car nearby, and it remembers the last values it read, so neither one is used to
 decide anything or to send a command.
 
-If neither car links for days while they're parked at home, restart the bridge (the **Restart** button on its
-web page, or unplug it for a few seconds). On Nov 10, 2026 its Bluetooth had been stuck for 10 days, and the
-car it was set to linked within seconds of a restart.
+The bridge's Bluetooth sometimes gets stuck: it stays on Wi-Fi with "BLE Connection" on, but no car links
+until it restarts (Oct 31-Nov 10, Nov 14-19 and Nov 27-Dec 16, 2026; a restart fixed it within seconds each
+time). It has also crashed on its own with a failed assert. So:
+
+- **Watchdog** (`src/bridgeWatch.js`, on unless `BRIDGE_WATCH=0`): presses the bridge's Restart button when
+  a car that was plugged in at its last link has been gone 30 min, when the house draws 4.5 kW+ for 15 min with
+  no link (a car charging unseen), or after 3 h with no link at all. 30 min between restarts, at most 4 a day,
+  and after a restart that doesn't help it waits 12 h, then 24 h. You get a push when a restart brings a car
+  back, and one if two in a row didn't. Restarts, and reboots the bridge did on its own, go to
+  `data/bridge-watch.json`; `/ev-health` summarises them.
+- **Backup in the firmware**: with no Bluetooth link for 8 h the bridge reboots itself, for when the Mac is off.
+- **Its log, kept on the Mac**: `scripts/bridge-logs.py` stays connected to the bridge's native API (key
+  `api_encryption_key` in `esphome/secrets.yaml`) and writes every line to `data/bridge-logs/YYYY-MM-DD.log`
+  (14 days, VINs masked). It subscribes to logs only, so unlike `/events` it can't replay old car values. A
+  health line every 10 min gives free heap, largest block, Bluetooth up/down and connect counts, and a crash
+  report shows up as `CRASH DETECTED ON PREVIOUS BOOT` with addresses; decode them with
+  `llvm-addr2line -pfiaC -e esphome/.esphome/build/tesla-ble/build/firmware.elf <addresses>` from the same build.
+  Run it under launchd (`~/Library/LaunchAgents/com.lexco.solar-surplus-ev.bridge-logs.plist`):
+  `uv run --no-project --python 3.12 --with aioesphomeapi==46.35.1 python -I scripts/bridge-logs.py`.
 
 Setup:
 
@@ -257,10 +273,14 @@ the state of each connection on one screen, and notifies you when a car starts c
 - **Quick to open.** The last reading is on screen from the first frame, marked with its age. The app then
   tries your home and Tailscale addresses together and uses whichever answers first. `GET /api/mobile` is
   about 650 bytes, answered from memory.
-- **Charging notifications.** A push needs a real link, the car's state reading `Charging` twice in a row,
-  and the car having been off charge for `CHARGE_PUSH_COOLDOWN_MIN`. That keeps the night top-off's repeated
-  restarts near its SOC cap from buzzing your phone. If Apple can't deliver a push, it goes to ntfy when
-  `NOTIFY=1`. Other messages stay on ntfy.
+- **All notifications.** Once the app has registered, every message goes to it: charging started and
+  stopped, the daily solar summary, the plan, charge-limit changes and the bridge watchdog. ntfy (`NOTIFY=1`)
+  is only the fallback when Apple can't deliver. A "charging started" push needs a real link, the car's state
+  reading `Charging` twice in a row, and the car having been off charge for `CHARGE_PUSH_COOLDOWN_MIN`, so the
+  night top-off's restarts near its SOC cap don't buzz your phone.
+- **Charging screen.** Tap a notification, or a car on the main screen, to see that car's charging: battery
+  and limit, amps and kW, time to the limit, this (or the last) session with where its power came from
+  (solar, house battery, grid), and the last 7 days. `GET /api/mobile/charging?car=Car 1`.
 
 The bridge talks to one car at a time, so a car that starts charging while the bridge is on the other one
 isn't seen until the bridge switches: up to about 4 minutes by day and 10 in [quiet mode](#quiet-mode-evening-and-overnight).
@@ -338,6 +358,9 @@ finds one. Nothing needs to be opened to the internet.
 | `NIGHT_CHARGE_WINTER_MAX` | 70 | Oct-May: night top-off stops at this % if below the car's limit (0 = off) |
 | `NIGHT_CHARGE_CAR1_MAX` / `_CAR2_MAX` | 0 | Per car, all year: night top-off stops at this % instead of the winter cap, if below the car's limit (0 = use the winter cap) |
 | `TESLA_BLE_HOST` / `_USER` / `_PASSWORD` | | Bridge address and web login |
+| `BRIDGE_WATCH` | 1 | 0 = never restart the bridge on its own (see [Two cars, one bridge](#two-cars-one-bridge)) |
+| `BRIDGE_WATCH_PLUGGED_MIN` / `_NO_LINK_MIN` | 30 / 180 | Restart after a plugged-in car's link has been gone this long / after no link at all this long |
+| `BRIDGE_WATCH_LOAD_W` / `_MAX_PER_DAY` | 4500 / 4 | House load that means a car is charging unseen / most restarts a day |
 | `HOST` | 127.0.0.1 | 0.0.0.0 = reachable from the tablet / phone app on your LAN |
 | `APP_KEY` | | Key other devices need once for the app (see [Tablet and phone app](#tablet-and-phone-app)) |
 | `APNS_KEY_FILE`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_TOPIC` | | Apple push key for the [iPhone app](#iphone-app). Blank = no iPhone pushes |

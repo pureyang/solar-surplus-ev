@@ -78,6 +78,13 @@ final class Store {
         return await client.fetchPeriod(bases: bases, key: settings.key, span: span, day: day)
     }
 
+    /// One car's charging screen (nil car = the car the bridge is on), nil if no address answered.
+    func loadCharging(car: String?) async -> ChargingData? {
+        guard settings.isConfigured else { return nil }
+        let bases = (route.map { [$0] } ?? []) + settings.routes.filter { $0 != route }
+        return await client.fetchCharging(bases: bases, key: settings.key, car: car)
+    }
+
     func saveCache() {
         guard let snapshot, let fetchedAt else { return }
         cache.save(.init(snapshot: snapshot, fetchedAt: fetchedAt))

@@ -3,9 +3,11 @@ import SwiftUI
 struct StatusView: View {
     let store: Store
     @State private var showSettings = false
+    @State private var path: [ChargingRoute] = []
+    private let tapped = NotificationRoute.shared
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     StatusContent(model: StatusModel(
@@ -38,6 +40,14 @@ struct StatusView: View {
                     SettingsView(store: store, isFirstRun: false)
                 }
             }
+            .navigationDestination(for: ChargingRoute.self) { ChargingView(store: store, route: $0) }
+        }
+        // A notification tap, also one that launched the app: open that car's charging screen.
+        .onChange(of: tapped.pending, initial: true) { _, route in
+            guard let route else { return }
+            tapped.pending = nil
+            showSettings = false
+            path = [route]
         }
     }
 }
@@ -52,7 +62,13 @@ struct StatusContent: View {
             if let home = model.home {
                 HomeCardView(card: home)
             }
-            ForEach(model.cars) { CarCardView(card: $0) }
+            ForEach(model.cars) { card in
+                NavigationLink(value: ChargingRoute(car: card.id)) {
+                    CarCardView(card: card)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens charging details")
+            }
             if let bridge = model.bridge {
                 BadgeView(badge: bridge)
             }
@@ -84,7 +100,12 @@ private struct CarCardView: View {
 
     var body: some View {
         CardShell {
-            Text(card.name).font(.headline)
+            HStack {
+                Text(card.name).font(.headline)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
             SocNumber(value: card.soc, dim: card.dim, note: card.limit.map { "limit \(Format.whole($0))%" })
             SocBar(value: card.soc, limit: card.limit, dim: card.dim)
             Text(card.socNote).font(.footnote).foregroundStyle(.secondary)

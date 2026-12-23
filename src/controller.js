@@ -136,9 +136,24 @@ export class Controller {
     }
     if (now < this.pausedUntil) return set(`Paused after manual change until ${new Date(this.pausedUntil * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
 
-    const r = db.prepare('SELECT AVG(pv) AS pv, AVG(load) AS load, AVG(grid) AS grid, AVG(batt) AS batt, AVG(soc) AS soc, COUNT(*) AS n FROM samples WHERE ts >= ? AND src = 1')
-      .get(now - config.control.intervalS);
-    if (r.n < config.control.intervalS / 2) return set('Not enough live gateway data');
+    const since = now - config.control.intervalS;
+    const flowSql = 'SELECT AVG(pv) AS pv, AVG(load) AS load, AVG(grid) AS grid, AVG(batt) AS batt, AVG(soc) AS soc, COUNT(*) AS n FROM samples WHERE ts >= ?';
+    const local = db.prepare(`${flowSql} AND src = 1`).get(since);
+    const gateway = local.n >= config.control.intervalS / 2;
+    // The night top-off charges at max amps whatever the power flow, so it doesn't need the gateway: without it the
+    // cloud's readings only fill its log line. Solar control, outside the window, does need the gateway.
+    if (!gateway && !night) {
+      // A night top-off still at full power when the window ends: drop to min amps rather than leave it running at
+      // full power into the day (and the evening peak) with nothing watching the power flow.
+      if (car.charging && this.expect?.charging && this.expect.amps > config.ev.minAmps && amps > config.ev.minAmps) {
+        const any = db.prepare(flowSql).get(since);
+        const grid = any.grid ?? 0;
+        return this.command(now, car, config.ev.minAmps, 'Night top-off ended; no live gateway data for solar control',
+          { soc: any.soc ?? 0, importW: Math.max(0, grid), exportW: Math.max(0, -grid) });
+      }
+      return set('Not enough live gateway data');
+    }
+    const r = gateway ? local : db.prepare(flowSql).get(since);
     const volts = car.voltage > 180 ? car.voltage : 240;
     const carW = car.charging ? (car.current ?? amps) * volts : 0;
     const excessW = r.pv - (r.load - carW);  // solar beyond the house, car excluded
@@ -375,7 +390,7 @@ export class Controller {
     st.limitRaise = { from: car.limit, to, day: today, car: car.car }; this.advisor.save();
     await notify({ kind: 'AUTO_LIMIT', title: `${carTag(car)}Raised car charge limit ${car.limit}% -> ${to}%`,
       body: `House battery is full (${Math.round(r.soc)}%) and the car reached ${car.battery}%, so ${(spareW / 1000).toFixed(1)} kW of solar would go to the grid. Back to ${car.limit}% after sunset.`,
-      priority: 3, tags: ['red_car', 'sunny'] });
+      priority: 3, tags: ['red_car', 'sunny'], car: car.car });
   }
 
   // Who changed the car's charging: us, the Tesla app, or the car at its limit.
@@ -392,7 +407,7 @@ export class Controller {
     const added = car.energyAdded != null ? ` ${car.energyAdded.toFixed(1)} kWh added this session.` : '';
     let body = `Stopped by ${this.whoChanged(now, car)}. Car battery ${car.battery ?? '?'}%.${added}`;
     if (car.state === 'Complete') body += this.swapAdvice(now, car);
-    await notify({ kind: 'EV_STOPPED', title: `${carTag(car)}EV charging stopped`, body, priority: 3, tags: ['red_car', 'no_entry'] });
+    await notify({ kind: 'EV_STOPPED', title: `${carTag(car)}EV charging stopped`, body, priority: 3, tags: ['red_car', 'no_entry'], car: car.car });
   }
 
   startMessage(now, car) {

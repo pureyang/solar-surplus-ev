@@ -15,6 +15,8 @@ import { CarSwitcher } from './cars.js';
 import { notify, ntfyUrl } from './notify.js';
 import { MobileStatus } from './mobile.js';
 import { periodBounds, buildPeriod } from './mobilePeriod.js';
+import { chargingScreen } from './mobileCharging.js';
+import { BridgeWatch } from './bridgeWatch.js';
 import { ChargeWatch } from './chargeWatch.js';
 import { apnsConfigured, deviceCount, pushToDevices, registerDevice } from './apns.js';
 import { log } from './log.js';
@@ -41,6 +43,18 @@ new ChargeWatch({
   message: (now, car) => controller.startMessage(now, car),
   file: path.join(config.dataDir, 'charge-watch.json'), cooldownS: config.ev.chargePushCooldownMin * 60,
 }).start();
+
+// Tesla bridge watchdog: restarts the bridge when its Bluetooth looks stuck (src/bridgeWatch.js).
+const bridgeWatch = (() => {
+  const last = store.db.prepare('SELECT ts, car, plugged, rssi FROM ev_samples WHERE rssi IS NOT NULL ORDER BY ts DESC LIMIT 1').get();
+  const avgLoad = store.db.prepare('SELECT AVG(load) AS w, COUNT(*) AS n FROM samples WHERE ts >= ?');
+  return new BridgeWatch({
+    tesla, notify, settings: config.bridgeWatch, file: path.join(config.dataDir, 'bridge-watch.json'),
+    seed: { lastLink: last ? { at: last.ts * 1000, car: last.car, plugged: Boolean(last.plugged), rssi: last.rssi } : null },
+    houseLoadW: () => { const r = avgLoad.get(Math.floor(Date.now() / 1000) - 900); return r.n >= 30 ? r.w : null; },
+  });
+})();
+bridgeWatch.start();
 
 // Per-microinverter 15-min energy: backfill from whatever raw reports exist, then keep it current.
 setTimeout(() => { try { store.syncInverter15m(0); } catch (e) { log.warn('array', e.message); } }, 15_000);
@@ -218,6 +232,8 @@ const routes = {
   // iPhone app (ios/): home and car state under the real-link rules (src/mobile.js).
   '/api/mobile': (req, res) => sendJson(res, mobile.snapshot()),
   // iPhone app graphs: ?span=day|week|month|year (default day) and ?day=YYYY-MM-DD inside the period (default today).
+  // iPhone app charging screen (a notification tap): ?car=Car 1 (default the first car).
+  '/api/mobile/charging': (req, res, q) => sendJson(res, chargingScreen({ db: store.db, mobile, carKey: q.get('car'), cars: config.tesla.cars })),
   '/api/mobile/day': (req, res, q) => {
     const p = periodBounds(q.get('span'), q.get('day'));
     sendJson(res, buildPeriod({ ...p, series: store.series(p.from, p.to, p.res), energy: store.energy(p.from, p.to), evRows: store.evEnergy(p.from, p.to, p.res) }));
@@ -240,7 +256,7 @@ const routes = {
     sendJson(res, store.cloudIntervals(from, to));
   },
   '/api/status': (req, res) => sendJson(res, {
-    ...collector.snapshot(), tesla: tesla.status, db: store.stats(), log: log.recent(), quiet: quiet.active(),
+    ...collector.snapshot(), tesla: tesla.status, bridgeWatch: bridgeWatch.status, db: store.stats(), log: log.recent(), quiet: quiet.active(),
     config: { siteId: config.enlighten.siteId, gatewayHost: config.gateway.host, preferred: config.preferred,
       recordHistory: config.recordHistory, historyHours: config.historyHours, notify: config.ev.notify },
   }),

@@ -69,6 +69,14 @@ export const config = {
       ...(env.TESLA_CAR2_NAME ? [{ key: 'Car 2', name: env.TESLA_CAR2_NAME, kwh: Number(env.EV_CAR2_KWH || env.EV_CAR_KWH || 75), nightMax: Number(env.NIGHT_CHARGE_CAR2_MAX || 0) }] : []),
     ],
   },
+  // Restarts the bridge when its Bluetooth looks stuck (src/bridgeWatch.js). On by default when the bridge is configured.
+  bridgeWatch: {
+    enabled: !['0', 'false', 'off'].includes(String(env.BRIDGE_WATCH ?? '1').toLowerCase()),
+    pluggedMin: Number(env.BRIDGE_WATCH_PLUGGED_MIN || 30),  // a car plugged in at its last link, gone this long
+    loadW: Number(env.BRIDGE_WATCH_LOAD_W || 4500),          // house load that means a car is charging unseen
+    noLinkMin: Number(env.BRIDGE_WATCH_NO_LINK_MIN || 180),  // no link at all for this long
+    maxPerDay: Number(env.BRIDGE_WATCH_MAX_PER_DAY || 4),
+  },
   // Automatic EV control over BLE (src/controller.js). On by default when the bridge is configured.
   control: {
     enabled: !['0', 'false', 'off'].includes(String(env.EV_AUTO_CONTROL ?? '1').toLowerCase()),
