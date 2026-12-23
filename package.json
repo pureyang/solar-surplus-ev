@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "mqtt": "5.10.4",
-    "protobufjs": "7.4.0",
+    "protobufjs": "^7.6.6",
     "uplot": "1.6.31"
   },
   "license": "MIT",
