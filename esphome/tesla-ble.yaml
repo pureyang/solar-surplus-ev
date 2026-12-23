@@ -72,6 +72,9 @@ logger:
     api.connection: INFO
     scheduler: INFO
     component: INFO
+    # Field-by-field protobuf dumps of every car message: most of the log volume, and 17 of the crashes were in the
+    # network stack (APIOverflowBuffer::try_drain, pbuf_free/tcp_seg_free) while that volume streamed to the Mac.
+    TeslaBLE: INFO
 
 debug:
   update_interval: 60s
@@ -98,20 +101,34 @@ sensor:
     update_interval: 60s
     lambda: 'return id(ble_up) ? 0.0f : (millis() - id(ble_changed_ms)) / 60000.0f;'
 
+# No scanning while a car is connected (Dec 23 fix). 69 crashes in Dec 17-23; about 50 were inside the ESP32-C6
+# Bluetooth controller's scan scheduler (r_ble_lll_scan_restart -> r_ble_lll_sched_insert_forcibly ->
+# r_ble_lll_mmgmt_rxbuffer_alloc_precheck, a load from address 0x70, plus asserts and r_ble_lll_scan_recycle_buffer
+# faults on the same path), nearly all with a car connected or connecting. The package scans continuously, and the
+# tracker resumes the scan alongside the open connection, which is the path that crashes. A connected car needs no
+# scan: stop it on connect and resume it on disconnect, so the next car (or a reconnect) is still found.
 ble_client:
   - id: !extend ble_tesla_id
     on_connect:
       then:
         - lambda: |-
             id(ble_connects)++; id(ble_up) = true; id(ble_changed_ms) = millis();
-            ESP_LOGI("bridge", "BLE connected (#%d), heap free %u, max block %u", id(ble_connects),
+            ESP_LOGI("bridge", "BLE connected (#%d), heap free %u, max block %u; scan off", id(ble_connects),
                      (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        - esp32_ble_tracker.stop_scan:
     on_disconnect:
       then:
         - lambda: |-
             id(ble_disconnects)++; id(ble_up) = false; id(ble_changed_ms) = millis();
-            ESP_LOGI("bridge", "BLE disconnected (#%d), heap free %u, max block %u", id(ble_disconnects),
+            ESP_LOGI("bridge", "BLE disconnected (#%d), heap free %u, max block %u; scan on", id(ble_disconnects),
                      (unsigned) heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned) heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        # As the package does on Wi-Fi connect: on a single-core C6, scan only while Wi-Fi is up.
+        - if:
+            condition:
+              wifi.connected:
+            then:
+              - esp32_ble_tracker.start_scan:
+                  continuous: true
 
 interval:
   # A health line every 10 min, so the log shows the trend before a failure.
