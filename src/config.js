@@ -90,8 +90,10 @@ export const config = {
     loanWh: Number(env.EV_LOAN_WH ?? 200), // usable pack size, for the expected-SOC estimate
     // Night top-off on the off-peak rate (PG&E EV2-A / E-ELEC: off-peak midnight-3 PM every day).
     // Charges at EV_MAX_AMPS from NIGHT_CHARGE_FROM to NIGHT_CHARGE_UNTIL; the car stops at its own limit.
+    // Winter only (Oct-May) unless NIGHT_CHARGE_ALL_YEAR=1: it's the only time the car may charge from the grid.
     night: {
       enabled: ['1', 'true', 'on'].includes(String(env.NIGHT_CHARGE ?? '').toLowerCase()),
+      allYear: ['1', 'true', 'on'].includes(String(env.NIGHT_CHARGE_ALL_YEAR ?? '').toLowerCase()),
       from: env.NIGHT_CHARGE_FROM || '00:00',
       until: env.NIGHT_CHARGE_UNTIL || '07:00',
       // Winter (PG&E: Oct-May) cap on the night top-off, % (0 = off). The car's own limit still applies if lower.

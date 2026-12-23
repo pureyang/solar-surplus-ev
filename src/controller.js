@@ -1,12 +1,13 @@
 // Automatic EV control over the Tesla BLE bridge. Every EV_CONTROL_INTERVAL_S (default 60 s) it
 // sets the car's amps from live power flow, in priority order:
 //   1. Use all excess solar: never export while the car could take it.
-//   2. Minimise grid: the car never draws on the house battery or the grid to charge.
+//   2. No grid: the car never charges from the grid, except in the winter night top-off (off-peak rate).
+//      A session the house can't cover without importing is stopped, whoever started it, day or night.
 // Below FULL_SOC it follows the advisor's plan (which leaves the house battery enough solar to reach
 // target), capped at real excess. At/above FULL_SOC it tracks live excess minute by minute.
 // A manual change in the Tesla app pauses control for EV_OVERRIDE_MIN.
 // Commands only go to a car with a real Bluetooth link (a BLE signal), never on the bridge's remembered values.
-// Smoothing: during a short dip the car holds at min amps on a small loan from the house battery
+// Smoothing: during a short dip the car holds at min amps (never while the house imports) on a small loan from the house battery
 // (EV_LOAN_WH a day, repaid from solar before the car gets more), and a plan that only pushes the
 // window back by <= STICKY_S doesn't stop a running session. State survives restarts (ev_state.json).
 // Fewer start/stops: on cloudy days a start needs CLOUDY_START_TICKS good minutes and a planned session
@@ -18,13 +19,12 @@ import { db, writeNotification, writeControlLog } from './db.js';
 import { notify } from './notify.js';
 import { log } from './log.js';
 import { nightAsk } from './nightRetry.js';
-import { nightTarget } from './nightTarget.js';
+import { nightTarget, inNightWindow } from './nightTarget.js';
+import { MARGIN_W, DAYLIGHT_W, mayHoldAtMin, stopAfterDark } from './gridRule.js';
 
 const FULL_SOC = 95;
-const MARGIN_W = 150;      // headroom so the car isn't the reason for a small import
 const START_TICKS = 2;     // target must allow charging this many ticks in a row before starting
 const STOP_TICKS = 3;      // ...and must be below min amps this many ticks before stopping
-const DAYLIGHT_W = 100;    // below this solar it's night: only stop sessions we started
 const CAR_CHARGE_EFF = 0.9; // wall -> pack
 const REPAY_W = 500;       // while the loan is open, this much of the excess goes to the house battery first
 const STICKY_S = 3600;     // keep charging if the plan's next window starts within this
@@ -194,10 +194,14 @@ export class Controller {
     if (car.charging && r.batt > 0) this.loan.wh += r.batt * dtH;
     else if (r.batt < 0) this.loan.wh = Math.max(0, this.loan.wh + r.batt * dtH);
 
-    // At night leave manual sessions alone; stop only what we started.
+    // Dark and outside the night window: no charging from the grid, whoever started it (a car starts on its own
+    // when plugged in). A change in the Tesla app has already paused control above, so that one is left alone.
     if (r.pv < DAYLIGHT_W) {
-      if (car.charging && this.ownSession) return this.command(now, car, 0, 'Solar is down', { excessW, soc: r.soc });
-      return set('Night: not managing', { excessW: Math.round(excessW), soc: r.soc });
+      if (stopAfterDark({ charging: car.charging, pv: r.pv })) {
+        return this.command(now, car, 0, `Solar is down; no grid charging outside the ${config.control.night.enabled ? 'winter night top-off' : 'solar day'}`,
+          { excessW, exportW, importW, soc: r.soc });
+      }
+      return set('Night: waiting for solar', { excessW: Math.round(excessW), soc: r.soc });
     }
 
     const { plan, want } = this.plan(now);
@@ -231,10 +235,11 @@ export class Controller {
     if (next < config.ev.minAmps) next = 0;
     const info = { mode, excessW, exportW, importW, soc: r.soc, targetW, loanWh: this.loan.wh };
     const cloudy = this.cloudy(now, plan);
-    // Dip, not a plan change: hold at min amps while the loan has room (or solar still covers min amps).
+    // Dip, not a plan change: hold at min amps while the loan has room (or solar still covers min amps), and never
+    // while the house imports: then the grid, not the battery, is what the car would be running on.
     const minW = config.ev.minAmps * volts;
-    if (car.charging && next === 0 && !planSaysNo && r.pv >= DAYLIGHT_W
-        && (excessW >= minW || this.loan.wh < config.control.loanWh)) {
+    if (mayHoldAtMin({ charging: car.charging, next, planSaysNo, pv: r.pv, importW, excessW, minW,
+      loanWh: this.loan.wh, loanMax: config.control.loanWh })) {
       next = config.ev.minAmps;
       info.mode = `${mode}, holding on ${Math.round(this.loan.wh)}/${config.control.loanWh} Wh loan`;
     }
@@ -283,15 +288,14 @@ export class Controller {
     this.status.active = true;
   }
 
-  // { until } while now is inside NIGHT_CHARGE_FROM..UNTIL (local time; wraps past midnight), else null.
+  // { until } while now is inside NIGHT_CHARGE_FROM..UNTIL (local time; wraps past midnight) in winter (or all year
+  // with NIGHT_CHARGE_ALL_YEAR=1), else null.
   nightWindow(now) {
     const n = config.control.night;
-    if (!n.enabled) return null;
-    const mins = (hhmm) => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + (m || 0); };
-    const d = new Date(now * 1000), t = d.getHours() * 60 + d.getMinutes();
-    const a = mins(n.from), b = mins(n.until);
-    const inside = a <= b ? t >= a && t < b : t >= a || t < b;
-    return inside ? { until: clock(Math.floor(d.setHours(Math.floor(b / 60), b % 60, 0, 0) / 1000)) } : null;
+    const d = new Date(now * 1000);
+    if (!n.enabled || !inNightWindow(d, n)) return null;
+    const [h, m] = n.until.split(':').map(Number);
+    return { until: clock(Math.floor(d.setHours(h, m || 0, 0, 0) / 1000)) };
   }
 
   // Night top-off stop point (src/nightTarget.js): per-car NIGHT_CHARGE_CARn_MAX, else the winter cap, never above

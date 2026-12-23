@@ -203,14 +203,16 @@ command to a car with a real Bluetooth link, after the car has reported its own 
 Priorities:
 
 1. **Use all excess solar.** If the house is exporting and the car can take more, amps go up.
-2. **Then minimise grid use.** The car never charges from the house battery or the grid: amps are
-   capped at live excess and cut if the house imports while the car charges.
+2. **No grid.** The car never charges from the grid, except in the winter night top-off: amps are
+   capped at live excess and cut if the house imports while the car charges, and a session the house
+   can't cover without importing is stopped about 3 minutes later, whoever started it.
 
 - House battery below 95%: follows the advisor's plan, so the battery still reaches `EV_TARGET_SOC`.
 - 95% and above: tracks live excess minute by minute, keeping back what the battery needs to top off.
 - Starts need 2 good minutes in a row. During a cloud the car drops to min amps and borrows from the
   house battery (up to `EV_LOAN_WH`, default 200 Wh/day) instead of stopping; the loan is repaid from
-  solar before the car gets more. It stops ~3 min after the loan runs out.
+  solar before the car gets more. It stops ~3 min after the loan runs out, or as soon as the house
+  imports (a battery that is full and idle, or set to backup only, leaves the grid to cover the car).
 - A plan that only moves the car's window back by an hour or less doesn't stop a running session.
 - **Cloudy days** (solar 20%+ below forecast, or 70%+ cloud cover this hour): a start needs 5 good
   minutes instead of 2, and at least 1 kWh / 30 min of planned charging left.
@@ -221,9 +223,10 @@ Priorities:
 - When the house battery is full and the car reaches its own charge limit, the limit is raised to
   `EV_LIMIT_RAISE_TO` (default 90%) so solar goes to the car instead of the grid, then put back after sunset.
 - Session, loan and plan are saved in `data/ev_state.json`, so a restart doesn't reset them.
-- At night it only stops sessions it started; your own overnight charging is left alone.
-- **Night top-off** (`NIGHT_CHARGE=1`): between `NIGHT_CHARGE_FROM` and `NIGHT_CHARGE_UNTIL` (default
-  midnight-7 AM, PG&E's off-peak start) it charges a plugged-in car at `EV_MAX_AMPS` until the car reaches its
+- After dark, outside the night top-off, any session is stopped, including one the car starts by itself
+  when plugged in. To charge anyway, start it in the Tesla app: that pauses control (below).
+- **Night top-off** (`NIGHT_CHARGE=1`), winter only (Oct-May; `NIGHT_CHARGE_ALL_YEAR=1` for every month):
+  between `NIGHT_CHARGE_FROM` and `NIGHT_CHARGE_UNTIL` (default midnight-7 AM, PG&E's off-peak start) it charges a plugged-in car at `EV_MAX_AMPS` until the car reaches its
   own charge limit (Oct-May: `NIGHT_CHARGE_WINTER_MAX`, default 70%, if lower, or all year a per-car
   `NIGHT_CHARGE_CAR1_MAX` / `NIGHT_CHARGE_CAR2_MAX` in its place; the session is stopped there,
   the car's limit isn't changed, and daytime solar can still take it to the limit). This is the one exception to "never from the house battery": any charge the battery
@@ -353,10 +356,11 @@ finds one. Nothing needs to be opened to the internet.
 | `EV_CAR2_KWH` | 75 | Second car's usable pack size |
 | `EV_LOAN_WH` | 200 | Daily house-battery loan to ride through clouds at min amps |
 | `EV_LIMIT_RAISE_TO` | 90 | Car charge limit used when the house battery is full (0 = off) |
-| `NIGHT_CHARGE` | 0 | 1 = top off a plugged-in car at `EV_MAX_AMPS` overnight, up to the car's own limit |
+| `NIGHT_CHARGE` | 0 | 1 = top off a plugged-in car at `EV_MAX_AMPS` on winter nights (Oct-May), up to the car's own limit |
+| `NIGHT_CHARGE_ALL_YEAR` | 0 | 1 = night top-off in every month, not just winter |
 | `NIGHT_CHARGE_FROM` / `_UNTIL` | 00:00 / 07:00 | Night top-off window (local time; PG&E EV2-A / E-ELEC off-peak starts at midnight) |
 | `NIGHT_CHARGE_WINTER_MAX` | 70 | Oct-May: night top-off stops at this % if below the car's limit (0 = off) |
-| `NIGHT_CHARGE_CAR1_MAX` / `_CAR2_MAX` | 0 | Per car, all year: night top-off stops at this % instead of the winter cap, if below the car's limit (0 = use the winter cap) |
+| `NIGHT_CHARGE_CAR1_MAX` / `_CAR2_MAX` | 0 | Per car: night top-off stops at this % instead of the winter cap, if below the car's limit (0 = use the winter cap) |
 | `TESLA_BLE_HOST` / `_USER` / `_PASSWORD` | | Bridge address and web login |
 | `BRIDGE_WATCH` | 1 | 0 = never restart the bridge on its own (see [Two cars, one bridge](#two-cars-one-bridge)) |
 | `BRIDGE_WATCH_PLUGGED_MIN` / `_NO_LINK_MIN` | 30 / 180 | Restart after a plugged-in car's link has been gone this long / after no link at all this long |
