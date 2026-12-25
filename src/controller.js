@@ -123,13 +123,13 @@ export class Controller {
       return set(car.pluggedIn === false ? 'Car not plugged in' : `Car ${car.state}`);
     }
 
-    // Manual change in the Tesla app or car screen? Back off. (At night, amps below what we asked is the
-    // car or charger capping the max, not you.)
+    // Manual change in the Tesla app or car screen? Back off. Amps below what we asked are not one: the car goes back
+    // to its own saved current when a session starts (Dec 24: asked 32 A at midnight, charged at 5 A), or the charger
+    // caps it. Pausing for that left the car charging from the grid 7-9 AM with nothing watching.
     const amps = Math.round(car.ampsSet ?? 0);
     const night = this.nightWindow(now);
     if (this.expect && now - this.expect.ts > 120
-        && (car.charging !== this.expect.charging
-          || (car.charging && Math.abs(amps - this.expect.amps) >= 1 && !(night && amps < this.expect.amps)))) {
+        && (car.charging !== this.expect.charging || (car.charging && amps > this.expect.amps))) {
       this.pausedUntil = now + config.control.overrideMin * 60;
       this.expect = null; this.ownSession = false;
       log.info('control', `manual change seen (car ${car.charging ? `charging ${amps} A` : 'stopped'}); paused until ${new Date(this.pausedUntil * 1000).toLocaleTimeString()}`);
@@ -172,10 +172,9 @@ export class Controller {
         if (car.charging && this.ownSession) return this.command(now, car, 0, `Night top-off: car reached ${target}%`, info);
         return set(`Night top-off: car at ${target}% (${targetWhy})`, round(info));
       }
-      // Raise once to max; if the car/charger caps lower, don't re-send every tick. A start or raise the car
-      // doesn't take is asked again after 15, 30, then every 60 min, not every tick.
-      const sentMax = this.expect && this.expect.charging && this.expect.amps === config.ev.maxAmps;
-      if (!car.charging || (amps < config.ev.maxAmps && !sentMax)) {
+      // Below max: ask for max. A start or raise the car doesn't take (it can fall back to its saved current right
+      // after starting, or the charger caps it) is asked again after 15, 30, then every 60 min, not every tick.
+      if (!car.charging || amps < config.ev.maxAmps) {
         const ask = nightAsk(this.nightAsks, car.car, now);
         if (!ask.ok) return set(`${why}: ${car.charging ? `car still at ${amps} A` : 'car hasn\'t started'}; asking again at ${clock(ask.at)}`, round(info));
         return this.command(now, car, config.ev.maxAmps, why, info);
@@ -338,7 +337,10 @@ export class Controller {
       if (amps > 0) await this.tesla.setAmps(amps);
       if (amps > 0 && !car.charging) {
         await this.tesla.setCharging(true);
-        await this.tesla.setAmps(amps); // re-send once charging: the car can start at its previous setting
+        // Re-send once the car reports charging: it applies its own saved current when the session actually starts,
+        // a few seconds after the start command, which undoes an amps setting sent before then.
+        for (let i = 0; i < 10 && !this.tesla.current().charging; i++) await new Promise((r) => setTimeout(r, 3000));
+        await this.tesla.setAmps(amps);
       }
       if (amps === 0) await this.tesla.setCharging(false);
     } catch (e) {

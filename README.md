@@ -233,7 +233,9 @@ Priorities:
   still has at midnight goes to the car first. At the end of the window, solar control takes over (or, if
   it's still dark, the session is stopped). Nothing changes fast at night, so a start the car doesn't take
   is asked again after 15 minutes, then 30, then once an hour, instead of every minute.
-- A change in the Tesla app pauses control for `EV_OVERRIDE_MIN` (default 120).
+- A change in the Tesla app pauses control for `EV_OVERRIDE_MIN` (default 120): starting or stopping charging,
+  or raising the amps. Amps lower than asked don't count: the car falls back to its own saved current right after
+  a session starts (amps are re-sent once it reports charging, and the night top-off asks again after 15 min).
 - Messages when charging starts (with the expected ending car battery %) and when it stops: on the
   dashboard, and on your phone with `NOTIFY=1`.
 
